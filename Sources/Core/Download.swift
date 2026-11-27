@@ -85,6 +85,7 @@ final class Download: ObservableObject, Identifiable {
     private var requested: [Int: Int] = [:]
     var sources: [String: Source] = [:]
     var lastSourceRequest: Date?
+    var lastKadSourceRequest: Date?
     private var handle: FileHandle?
     let dataURL: URL
     let metaURL: URL

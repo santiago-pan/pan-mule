@@ -27,6 +27,7 @@ final class Probe: ServerSessionDelegate {
             s.getSources(hash: r.hash, size: r.size)
         }
     }
+    func callbackRequested(_ s: ServerSession, ip: UInt32, port: UInt16) {}
     func foundSources(_ s: ServerSession, hash: [UInt8], sources: [(UInt32, UInt16)]) {
         let high = sources.filter { $0.0 >= ED2K.lowIDLimit }.count
         print("SOURCES \(sources.count) (\(high) high-ID) \(names[hash.hex] ?? "")")
@@ -36,7 +37,7 @@ final class Probe: ServerSessionDelegate {
 let args = CommandLine.arguments
 let probe = Probe(query: args.count > 3 ? args[3] : "linux")
 let session = ServerSession(entry: ServerEntry(host: args[1], port: UInt16(args[2])!, name: "test"),
-                            userHash: makeUserHash(), nick: "PanMule", listenPort: 4662)
+                            userHash: ProcessInfo.processInfo.environment["UHASH"].flatMap { [UInt8](hex: $0) } ?? makeUserHash(), nick: ProcessInfo.processInfo.environment["NICK"] ?? "PanMule", listenPort: UInt16(ProcessInfo.processInfo.environment["LPORT"] ?? "4662")!)
 session.delegate = probe
 session.start()
 DispatchQueue.main.asyncAfter(deadline: .now() + 25) { print("TIMEOUT"); exit(2) }

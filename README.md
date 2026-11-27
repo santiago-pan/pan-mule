@@ -1,6 +1,6 @@
 # PanMule
 
-A small native macOS client for the **eDonkey2000 (ed2k) network**, in the spirit of eMule. It does two things: **search** and **download**. There's no Kad, no uploading or sharing, and no chat.
+A small native macOS client for the **eDonkey2000 (ed2k) network** and **Kad**, in the spirit of eMule. It does two things: **search** and **download**. There's no uploading or sharing and no chat.
 
 Built with Swift + SwiftUI, with no third-party dependencies. Requires macOS 14+.
 
@@ -19,12 +19,17 @@ open build/PanMule.app
 ## Using it
 
 - **Connecting.** At launch PanMule connects to the best known server and tries the next one if a server refuses. The status bar shows the server, user/file counts and whether you have a **High ID** or a **Low ID**.
-- **Search.** Type words and press Return. Optionally pick a type (Audio, Video, Document…) and open the filter button for min/max size, extension and minimum sources. Double-click a result (or select and press **Download**) to start downloading. **More Results** asks the server for the next page.
+- **Search.** Pick **Kad** (serverless, works behind VPNs) or **Server**, type words and press Return. Optionally pick a type (Audio, Video, Document…) and open the filter button for min/max size, extension and minimum sources. Double-click a result (or select and press **Download**) to start downloading. **More Results** asks the server for the next page.
 - **Transfers.** Shows progress with an eMule-style part map (green = verified part, blue = partly downloaded), speed, sources as *downloading/queued/known*, and a per-source table below. You can paste `ed2k://|file|…|/` links at the top. Right-click a transfer to pause, resume, copy its link or remove it.
+- **Kad.** Shows Kad status and contacts. The first time, click **Import from URL** to load a `nodes.dat` (a list of Kad nodes to start from). PanMule then keeps its own list. Downloads get sources from Kad automatically while it's connected.
 - **Servers.** Connect to a specific server (double-click), add one by IP and port, or import an eMule `server.met` from a URL or a file.
 - **Settings (⌘,).** Nickname, TCP port, download folder.
 
 Finished files are moved to `~/Downloads/PanMule`. Partial files (`<hash>.part` + `.part.json`) live in `~/Library/Application Support/PanMule/Temp`, so downloads resume after a restart.
+
+### VPNs
+
+ed2k servers rate-limit or block VPN addresses: you're logged in, but searches get no answer, and many servers refuse Low-ID clients entirely. **Use Kad search when you're on a VPN.** Kad has no central server, so these blocks don't apply. Sources found through Kad are downloaded over plain TCP, just like server sources.
 
 ### High ID vs Low ID
 
@@ -38,6 +43,8 @@ If peers can't open a TCP connection to you (the default behind a home router), 
 | `Sources/Core/Server.swift` | Server login, search-expression encoding, result parsing, `GETSOURCES`, callbacks, `server.met` import |
 | `Sources/Core/Peer.swift` | Client-to-client session: Hello handshake, file request, queue, `REQUESTPARTS` / `SENDINGPART` (32- and 64-bit) |
 | `Sources/Core/Download.swift` | Part file: 9.28 MB parts split into 180 KB blocks, rarest-first block picking with end-game, hashset fetch, per-part MD4 verification, resume metadata |
+| `Sources/Core/Kad.swift` | Kad 2 over UDP: nodes.dat import/save, bootstrap, iterative lookups, keyword and source searches |
+| `Sources/Core/PortMapper.swift` | NAT-PMP port mapping (routers, ProtonVPN P2P servers) |
 | `Sources/Core/Engine.swift` | Coordinator: server failover, source scheduling, re-asks for queued sources, incoming listener |
 | `Sources/App/*` | SwiftUI interface |
 
@@ -46,7 +53,8 @@ The downloader follows the classic eDonkey flow that eMule-compatible clients st
 ## Limitations
 
 - **Protocol obfuscation isn't implemented.** Servers or clients that *require* encrypted connections refuse PanMule. In testing (Nov 2026), *eMule Sunrise* accepted the login and the other default servers closed the connection.
-- No UDP: no global search across servers and no UDP re-asks. Queued sources are re-asked over TCP about every 20 minutes.
+- Kad is search-only: PanMule doesn't publish, store keywords or act as a buddy for firewalled clients, so firewalled (Low-ID) Kad sources are skipped. Kad search also matches the longest word of the query and filters the rest locally.
+- No UDP for ed2k servers: no global search across servers and no UDP re-asks. Queued sources are re-asked over TCP about every 20 minutes.
 - No uploading or sharing, so you get no eMule upload credits and queue waits can be long.
 - Servers rate-limit searches and source requests per IP. Hammering them gets you ignored for a while.
 
@@ -55,4 +63,5 @@ The downloader follows the classic eDonkey flow that eMule-compatible clients st
 `./build.sh tool <name>` builds a headless test binary from `Tools/<name>.swift` plus the core sources:
 
 - `servertest <host> <port> <words>`: log in, search, and request sources for the top results.
+- `NODES=<nodes.dat> enginetest kad <words>`: join Kad and run a keyword search.
 - `enginetest search <words>` / `enginetest get '<ed2k link>' [seconds]`: drive the full engine. Set `PANMULE_HOME=<dir>` to keep its files out of your real folders.

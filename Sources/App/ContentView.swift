@@ -1,13 +1,14 @@
 import SwiftUI
 
 enum Pane: String, CaseIterable, Identifiable {
-    case search = "Search", transfers = "Transfers", servers = "Servers", log = "Log"
+    case search = "Search", transfers = "Transfers", servers = "Servers", kad = "Kad", log = "Log"
     var id: String { rawValue }
     var icon: String {
         switch self {
         case .search: return "magnifyingglass"
         case .transfers: return "arrow.down.circle"
         case .servers: return "server.rack"
+        case .kad: return "point.3.connected.trianglepath.dotted"
         case .log: return "text.alignleft"
         }
     }
@@ -31,6 +32,7 @@ struct ContentView: View {
                 case .search: SearchView(showTransfers: { pane = .transfers })
                 case .transfers: TransfersView()
                 case .servers: ServersView()
+                case .kad: KadView()
                 case .log: LogView()
                 }
             }
@@ -67,11 +69,17 @@ struct StatusBar: View {
                 Text(engine.isLowID ? "Low ID" : "High ID")
                     .foregroundStyle(engine.isLowID ? .orange : .green)
                     .help(engine.isLowID
-                          ? "Other clients can't connect to you. Forward TCP port \(engine.listenPort) on your router to get a High ID and reach more sources."
+                          ? "Other clients can't connect to you. Forward TCP port \(engine.listenPort) on your router, or turn on port forwarding in your VPN, to get a High ID and reach more sources."
                           : "Other clients can connect to you directly.")
                 Text("\(engine.serverUsers.formatted()) users · \(engine.serverFiles.formatted()) files")
                     .foregroundStyle(.secondary)
             }
+            Divider().frame(height: 12)
+            HStack(spacing: 6) {
+                Circle().fill(kadColor).frame(width: 8, height: 8)
+                Text(kadText).lineLimit(1)
+            }
+            .help("Kad: the serverless eMule network. It works behind VPNs.")
             Spacer()
             Label(formatRate(engine.totalRate), systemImage: "arrow.down")
                 .monospacedDigit()
@@ -81,6 +89,23 @@ struct StatusBar: View {
         .padding(.vertical, 6)
         .background(.bar)
         .overlay(alignment: .top) { Divider() }
+    }
+
+    private var kadColor: Color {
+        switch engine.kadState {
+        case .connected: return .green
+        case .bootstrapping: return .yellow
+        default: return .red
+        }
+    }
+
+    private var kadText: String {
+        switch engine.kadState {
+        case .connected: return "Kad: \(engine.kadAlive) live contacts"
+        case .bootstrapping: return "Kad: connecting…"
+        case .noContacts: return "Kad: no contacts"
+        case .stopped: return "Kad: off"
+        }
     }
 
     private var dotColor: Color {

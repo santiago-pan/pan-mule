@@ -122,6 +122,14 @@ struct SettingsView: View {
             }
             Text(engine.listenerStatus + ". Forward this TCP port on your router to get a High ID and reach more sources.")
                 .font(.caption).foregroundStyle(.secondary)
+            LabeledContent("Port forwarding") {
+                if let m = engine.portMapping {
+                    Text("Public TCP port \(String(m.externalPort)) via \(m.gateway)").foregroundStyle(.green)
+                } else {
+                    Text("Not available. PanMule asks your router or VPN automatically (NAT-PMP); on ProtonVPN use a P2P server with Port Forwarding turned on.")
+                        .foregroundStyle(.secondary)
+                }
+            }
             LabeledContent("Download folder") {
                 HStack {
                     Text(engine.downloadDir.path).lineLimit(1).truncationMode(.middle)

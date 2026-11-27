@@ -20,8 +20,35 @@ func flushLog() {
     }
 }
 
-engine.connectAny()
 let mode = args.first ?? "search"
+if mode == "kad" {
+    engine.searchNetwork = .kad
+    if let path = ProcessInfo.processInfo.environment["NODES"], let data = FileManager.default.contents(atPath: path) {
+        print("imported Kad contacts:", engine.importNodesDat(data))
+    }
+    var kadSearchStarted = false
+    var waited = 0
+    Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
+        flushLog()
+        waited += 2
+        print("kad state=\(engine.kadState) live=\(engine.kadAlive) known=\(engine.kadContacts)")
+        if !kadSearchStarted && (engine.kadState == .connected || waited >= 30) {
+            kadSearchStarted = true
+            engine.search(SearchQuery(text: args.dropFirst().joined(separator: " ")))
+            print("STATUS", engine.searchStatus)
+        } else if kadSearchStarted && !engine.searching {
+            print("STATUS", engine.searchStatus)
+            for r in engine.results.sorted(by: { $0.sources > $1.sources }).prefix(25) {
+                print(String(format: "%5d %-10@ %@", r.sources, r.sizeText, r.name), Download.link(r))
+            }
+            engine.shutdown()
+            exit(0)
+        }
+        if waited > 120 { print("TIMEOUT"); exit(2) }
+    }
+    RunLoop.main.run()
+}
+engine.connectAny()
 var didStart = false
 let started = Date()
 let limit = mode == "get" && args.count > 2 ? Double(args[2])! : 60

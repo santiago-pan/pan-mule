@@ -1,6 +1,11 @@
 import Foundation
 import Network
 
+enum SearchNetwork: String, CaseIterable, Identifiable {
+    case kad = "Kad", server = "Server"
+    var id: String { rawValue }
+}
+
 struct LogLine: Identifiable {
     let id = UUID()
     let date = Date()
@@ -17,7 +22,7 @@ final class Engine: ObservableObject, ServerSessionDelegate {
 
     // Settings
     @Published var nick: String { didSet { defaults.set(nick, forKey: "nick") } }
-    @Published var listenPort: UInt16 { didSet { defaults.set(Int(listenPort), forKey: "port"); restartListener() } }
+    @Published var listenPort: UInt16 { didSet { defaults.set(Int(listenPort), forKey: "port"); restartListener(); portMapper.start(internalPort: listenPort) } }
     @Published var downloadDir: URL { didSet { defaults.set(downloadDir.path, forKey: "downloadDir"); downloads.forEach { $0.configureCompletedDir(downloadDir) } } }
     @Published var maxConnectionsPerFile = 30
 
@@ -30,9 +35,18 @@ final class Engine: ObservableObject, ServerSessionDelegate {
     @Published private(set) var serverFiles: UInt32 = 0
     @Published private(set) var logLines: [LogLine] = []
     @Published private(set) var listenerStatus = ""
+    @Published private(set) var portMapping: PortMapper.Mapping?
 
     // Search
     @Published var searchText = ""
+    @Published var searchNetwork: SearchNetwork { didSet { defaults.set(searchNetwork.rawValue, forKey: "searchNetwork") } }
+
+    // Kad
+    let kad: KadNode
+    @Published private(set) var kadState: KadNode.State = .stopped
+    @Published private(set) var kadContacts = 0
+    @Published private(set) var kadAlive = 0
+    private var currentKadSearch: UUID?
     @Published private(set) var results: [SearchResult] = []
     @Published private(set) var searching = false
     @Published private(set) var moreAvailable = false
@@ -44,6 +58,7 @@ final class Engine: ObservableObject, ServerSessionDelegate {
 
     var isConnected: Bool { if case .connected = serverState { return true }; return false }
     var isLowID: Bool { clientID < ED2K.lowIDLimit }
+    var canSearch: Bool { searchNetwork == .kad ? kadContacts > 0 && kadState != .stopped : isConnected }
 
     let userHash: [UInt8]
     let tempDir: URL
@@ -52,6 +67,15 @@ final class Engine: ObservableObject, ServerSessionDelegate {
     private var autoConnectQueue: [ServerEntry] = []
     private var autoConnecting = false
     private var listener: NWListener?
+    private let portMapper = PortMapper()
+
+    /// The port other clients should use to reach us (the forwarded one, when a mapping exists).
+    var advertisedPort: UInt16 { portMapping?.externalPort ?? listenPort }
+    /// The local port we actually listen on.
+    var localListenPort: UInt16 {
+        if let m = portMapping, m.listenOnExternal { return m.externalPort }
+        return listenPort
+    }
     private var sessions: [ObjectIdentifier: PeerSession] = [:]
     private var timer: Timer?
     private var sourceRequestQueue: [Download] = []
@@ -59,7 +83,7 @@ final class Engine: ObservableObject, ServerSessionDelegate {
     private var searchTimeout: DispatchWorkItem?
 
     var identity: LocalIdentity {
-        LocalIdentity(userHash: userHash, nick: nick, port: listenPort, clientID: clientID,
+        LocalIdentity(userHash: userHash, nick: nick, port: advertisedPort, clientID: clientID,
                       serverIP: server.flatMap { ipValue($0.entry.host) } ?? 0,
                       serverPort: server?.entry.port ?? 0)
     }
@@ -86,9 +110,28 @@ final class Engine: ObservableObject, ServerSessionDelegate {
         }
         try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
 
+        let kadIDHex = defaults.string(forKey: "kadID")
+        let kadID = kadIDHex.flatMap { [UInt8](hex: $0) }.flatMap { $0.count == 16 ? KadID(be: $0) : nil } ?? KadID.random()
+        defaults.set(kadID.hex, forKey: "kadID")
+        kad = KadNode(selfID: kadID, storeURL: tempDir.deletingLastPathComponent().appendingPathComponent("nodes.dat"))
+        searchNetwork = SearchNetwork(rawValue: defaults.string(forKey: "searchNetwork") ?? "") ?? .kad
+
         loadServers()
         loadDownloads()
         restartListener()
+        portMapper.onChange = { [weak self] m in self?.portMappingChanged(m) }
+        portMapper.start(internalPort: listenPort)
+        kad.onLog = { [weak self] in self?.log($0) }
+        kad.onChange = { [weak self] in
+            guard let self = self else { return }
+            if self.kadState != self.kad.state { self.kadState = self.kad.state }
+            let n = self.kad.contacts.count, a = self.kad.aliveCount
+            if self.kadContacts != n { self.kadContacts = n }
+            if self.kadAlive != a { self.kadAlive = a }
+        }
+        kad.tcpPort = advertisedPort
+        let kadPort = defaults.integer(forKey: "kadPort")
+        kad.start(port: kadPort > 0 && kadPort < 65536 ? UInt16(kadPort) : 4672)
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
     }
 
@@ -182,7 +225,7 @@ final class Engine: ObservableObject, ServerSessionDelegate {
     private func startSession(_ entry: ServerEntry) {
         log("Connecting to \(entry.name) (\(entry.id))…")
         serverState = .connecting(entry.name)
-        let s = ServerSession(entry: entry, userHash: userHash, nick: nick, listenPort: listenPort)
+        let s = ServerSession(entry: entry, userHash: userHash, nick: nick, listenPort: advertisedPort)
         s.delegate = self
         server = s
         s.start()
@@ -209,7 +252,7 @@ final class Engine: ObservableObject, ServerSessionDelegate {
         connectedServerID = s.entry.id
         serverState = .connected(s.entry.name)
         updateServer(s.entry.id) { $0.failures = 0 }
-        log("Connected to \(s.entry.name) — \(s.isLowID ? "Low ID (\(s.clientID)): incoming connections are blocked, so Low-ID peers can't be reached. Forward TCP port \(listenPort) for a High ID." : "High ID")")
+        log("Connected to \(s.entry.name) — \(s.isLowID ? "Low ID (\(s.clientID)): incoming connections are blocked, so Low-ID peers can't be reached. Forward TCP port \(listenPort) (or turn on port forwarding in your VPN) for a High ID." : "High ID")")
         for d in downloads where d.isActive { queueSourceRequest(d) }
         for d in downloads { for src in d.sources.values where src.state == .lowIDUnreachable && !s.isLowID { src.state = .idle } }
     }
@@ -263,6 +306,7 @@ final class Engine: ObservableObject, ServerSessionDelegate {
     // MARK: - Search
 
     func search(_ q: SearchQuery) {
+        if searchNetwork == .kad { searchKad(q); return }
         guard let s = server, isConnected else {
             searchStatus = "Not connected to a server"
             return
@@ -274,6 +318,70 @@ final class Engine: ObservableObject, ServerSessionDelegate {
         searchStatus = "Searching “\(q.text)”…"
         s.search(q)
         armSearchTimeout()
+    }
+
+    private func searchKad(_ q: SearchQuery) {
+        guard kadContacts > 0, kadState != .stopped else {
+            searchStatus = "Kad has no contacts yet. Import a nodes.dat file in the Kad pane."
+            return
+        }
+        let token = UUID()
+        currentKadSearch = token
+        searchTimeout?.cancel()
+        results = []
+        moreAvailable = false
+        searching = true
+        searchStatus = kadState == .connected ? "Searching Kad for “\(q.text)”…" : "Connecting to Kad and searching “\(q.text)”…"
+        let started = kad.searchKeyword(q.text, onResults: { [weak self] batch in
+            guard let self = self, self.currentKadSearch == token else { return }
+            self.mergeResults(batch.filter { self.matches($0, q) })
+            self.searchStatus = "Searching Kad… \(self.results.count) results so far"
+        }, onFinish: { [weak self] in
+            guard let self = self, self.currentKadSearch == token else { return }
+            self.finishSearch(self.results.isEmpty
+                ? (self.kadState == .connected ? "No results on Kad" : "No results. Kad is still connecting; try again in a minute.")
+                : "\(self.results.count) results from Kad")
+        })
+        if !started { finishSearch("Kad needs at least one word of 3 or more letters") }
+    }
+
+    /// Kad only searches one keyword, so the rest of the query is applied here.
+    private func matches(_ r: SearchResult, _ q: SearchQuery) -> Bool {
+        let name = r.name.lowercased()
+        for word in kadKeywords(q.text) where !name.contains(word) { return false }
+        let ext = r.ext.lowercased()
+        let type = r.type.lowercased()
+        func isOneOf(_ t: String, _ exts: [String]) -> Bool { type == t.lowercased() || exts.contains(ext) }
+        switch q.type {
+        case .any: break
+        case .audio: if !isOneOf("Audio", ["mp3", "flac", "ogg", "wav", "m4a", "aac", "wma", "ape", "opus"]) { return false }
+        case .video: if !isOneOf("Video", ["avi", "mkv", "mp4", "mov", "wmv", "mpg", "mpeg", "m4v", "flv", "webm", "ogm"]) { return false }
+        case .image: if !isOneOf("Image", ["jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp"]) { return false }
+        case .document: if !isOneOf("Doc", ["pdf", "epub", "doc", "docx", "txt", "rtf", "odt", "mobi", "djvu", "cbr", "cbz", "chm"]) { return false }
+        case .program: if !isOneOf("Pro", ["exe", "msi", "dmg", "pkg", "deb", "rpm", "apk", "jar"]) { return false }
+        case .archive: if !["zip", "rar", "7z", "gz", "tar", "bz2", "xz", "tgz"].contains(ext) { return false }
+        case .cdImage: if !["iso", "img", "bin", "cue", "nrg", "mdf", "mds"].contains(ext) { return false }
+        }
+        if let m = q.minSize, m > 0, r.size < m { return false }
+        if let m = q.maxSize, m > 0, r.size > m { return false }
+        if let e = q.ext?.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased(), !e.isEmpty, ext != e { return false }
+        if let s = q.minSources, s > 0, r.sources < s { return false }
+        return true
+    }
+
+    func importNodesDat(_ data: Data) -> Int { kad.importNodesDat(data) }
+
+    func importNodesDat(from url: URL, completion: @escaping (String) -> Void) {
+        URLSession.shared.dataTask(with: url) { data, _, error in
+            DispatchQueue.main.async {
+                if let data = data {
+                    let n = self.importNodesDat(data)
+                    completion(n > 0 ? "Added \(n) Kad contacts" : "No new Kad contacts in that file")
+                } else {
+                    completion("Download failed: \(error?.localizedDescription ?? "unknown error")")
+                }
+            }
+        }.resume()
     }
 
     func searchMore() {
@@ -289,7 +397,7 @@ final class Engine: ObservableObject, ServerSessionDelegate {
         let work = DispatchWorkItem { [weak self] in
             guard let self = self, self.searching else { return }
             self.finishSearch(self.results.isEmpty
-                ? "No answer from the server. Servers rate-limit searches, so try again in a minute."
+                ? "The server didn't answer. It may be ignoring your IP address (common with VPNs, or after too many searches). Try another server, a different VPN location, or wait a while."
                 : "\(self.results.count) results")
         }
         searchTimeout = work
@@ -304,7 +412,13 @@ final class Engine: ObservableObject, ServerSessionDelegate {
 
     func searchResults(_ s: ServerSession, results new: [SearchResult], moreAvailable more: Bool) {
         // Servers sometimes push an empty result list right after login; only accept answers we asked for.
-        guard searching else { return }
+        guard searching, searchNetwork == .server else { return }
+        mergeResults(new)
+        moreAvailable = more
+        finishSearch(results.isEmpty ? "No results" : "\(results.count) results\(more ? " — more available" : "")")
+    }
+
+    private func mergeResults(_ new: [SearchResult]) {
         var byID = Dictionary(results.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
         var merged = results
         for r in new {
@@ -317,8 +431,6 @@ final class Engine: ObservableObject, ServerSessionDelegate {
             }
         }
         results = merged
-        moreAvailable = more
-        finishSearch(merged.isEmpty ? "No results" : "\(merged.count) results\(more ? " — more available" : "")")
     }
 
     func isDownloading(_ hash: [UInt8]) -> Bool { downloads.contains { $0.hash == hash } }
@@ -397,8 +509,30 @@ final class Engine: ObservableObject, ServerSessionDelegate {
         sourceRequestQueue.append(d)
     }
 
+    func callbackRequested(_ s: ServerSession, ip: UInt32, port: UInt16) {
+        // Usually an uploader that has a slot for us but can't connect because we are Low-ID.
+        let ipText = ipString(ip)
+        for d in downloads where d.isActive {
+            guard let src = d.sources.values.first(where: { $0.ip == ipText }) else { continue }
+            guard src.session == nil else { return }
+            log("\(ipText) asked us to connect back (\(d.name))")
+            let target = d.sources["\(ipText):\(port)"] ?? d.addSource(clientID: ip, port: port) ?? src
+            let session = PeerSession(engine: self, download: d, source: target)
+            target.session = session
+            target.state = .connecting
+            sessions[ObjectIdentifier(session)] = session
+            session.start()
+            return
+        }
+        log("Ignored callback request from \(ipText):\(port) (not a source of any download)")
+    }
+
     func foundSources(_ s: ServerSession, hash: [UInt8], sources list: [(UInt32, UInt16)]) {
         guard let d = downloads.first(where: { $0.hash == hash }) else { return }
+        addSources(list, to: d, origin: "server")
+    }
+
+    private func addSources(_ list: [(UInt32, UInt16)], to d: Download, origin: String) {
         var added = 0
         for (id, port) in list where id != clientID {
             if let src = d.addSource(clientID: id, port: port) {
@@ -406,7 +540,7 @@ final class Engine: ObservableObject, ServerSessionDelegate {
                 if src.isLowID && isLowID { src.state = .lowIDUnreachable }
             }
         }
-        log("\(d.name): server sent \(list.count) sources (\(added) new)")
+        log("\(d.name): \(origin) sent \(list.count) sources (\(added) new)")
     }
 
     // MARK: - Peers
@@ -414,7 +548,7 @@ final class Engine: ObservableObject, ServerSessionDelegate {
     private func restartListener() {
         listener?.cancel()
         listener = nil
-        guard let port = NWEndpoint.Port(rawValue: listenPort) else { return }
+        guard let port = NWEndpoint.Port(rawValue: localListenPort) else { return }
         do {
             let l = try NWListener(using: .tcp, on: port)
             l.newConnectionHandler = { [weak self] nw in
@@ -427,14 +561,33 @@ final class Engine: ObservableObject, ServerSessionDelegate {
             l.stateUpdateHandler = { [weak self] state in
                 switch state {
                 case .ready: self?.listenerStatus = "Listening on TCP \(port)"
-                case .failed(let e): self?.listenerStatus = "Cannot listen on \(port): \(e)"
+                case .failed(let e):
+                    self?.listenerStatus = "Cannot listen on \(port): \(e)"
+                    self?.log("Cannot listen on TCP \(port) (\(e)). Another app, such as another eMule client, may be using it; pick a different port in Settings.")
                 default: break
                 }
             }
             l.start(queue: .main)
             listener = l
         } catch {
-            listenerStatus = "Cannot listen on \(listenPort): \(error)"
+            listenerStatus = "Cannot listen on \(localListenPort): \(error)"
+        }
+    }
+
+    private func portMappingChanged(_ m: PortMapper.Mapping?) {
+        let old = portMapping
+        portMapping = m
+        if let m = m {
+            log("Port forwarding active: public TCP port \(m.externalPort) via \(m.gateway)")
+        } else if old != nil {
+            log("Port forwarding lost")
+        }
+        if old?.externalPort != m?.externalPort || old?.listenOnExternal != m?.listenOnExternal {
+            restartListener()
+            // Log in again so the server sees the new port and can give us a High ID.
+            if server != nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.connectAny() }
+            }
         }
     }
 
@@ -491,10 +644,19 @@ final class Engine: ObservableObject, ServerSessionDelegate {
             total += d.rate
         }
         totalRate = total
+        let now = Date()
+        // Ask Kad for sources: one file per tick, each file at most every 30 minutes.
+        if kadState == .connected,
+           let d = downloads.first(where: { $0.isActive && ($0.lastKadSourceRequest.map { now.timeIntervalSince($0) > 30 * 60 } ?? true) }) {
+            d.lastKadSourceRequest = now
+            kad.searchSources(hash: d.hash, size: d.size) { [weak self, weak d] list in
+                guard let self = self, let d = d else { return }
+                self.addSources(list, to: d, origin: "Kad")
+            }
+        }
         guard let srv = server, isConnected else { scheduleSources(server: nil); return }
 
         // Ask the server for sources, one file every few seconds, each file at most every 20 minutes.
-        let now = Date()
         for d in downloads where d.isActive {
             if let last = d.lastSourceRequest, now.timeIntervalSince(last) < 20 * 60 { continue }
             queueSourceRequest(d)
@@ -556,6 +718,7 @@ final class Engine: ObservableObject, ServerSessionDelegate {
     }
 
     func shutdown() {
+        kad.stop()
         for d in downloads { d.save(force: true) }
         for s in sessions.values { s.close() }
         disconnect()

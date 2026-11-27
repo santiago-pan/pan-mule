@@ -121,6 +121,8 @@ protocol ServerSessionDelegate: AnyObject {
     func serverList(_ s: ServerSession, servers: [(String, UInt16)])
     func searchResults(_ s: ServerSession, results: [SearchResult], moreAvailable: Bool)
     func foundSources(_ s: ServerSession, hash: [UInt8], sources: [(UInt32, UInt16)])
+    /// A peer that can't reach us (we are Low-ID) asks us to connect to it.
+    func callbackRequested(_ s: ServerSession, ip: UInt32, port: UInt16)
 }
 
 /// One TCP session with an ed2k server.
@@ -217,6 +219,7 @@ final class ServerSession {
     }
 
     private func handle(_ p: Packet) {
+        if ProcessInfo.processInfo.environment["PANMULE_DEBUG"] != nil { print(String(format: "<< proto %02X op %02X len %d", p.proto, p.opcode, p.payload.count)) }
         guard p.proto == ED2K.protoEDonkey else { return }
         var r = p.reader
         do {
@@ -280,6 +283,10 @@ final class ServerSession {
                 delegate?.foundSources(self, hash: hash, sources: list)
             case ED2K.opReject:
                 delegate?.serverLog(self, "Server rejected the last command")
+            case ED2K.opCallbackRequested:
+                let ip = try r.u32()
+                let port = try r.u16()
+                delegate?.callbackRequested(self, ip: ip, port: port)
             case ED2K.opCallbackFail:
                 break
             default:

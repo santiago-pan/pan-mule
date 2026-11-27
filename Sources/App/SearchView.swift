@@ -38,6 +38,13 @@ struct SearchView: View {
             TextField("Search the ed2k network", text: $engine.searchText)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit(runSearch)
+            Picker("Network", selection: $engine.searchNetwork) {
+                ForEach(SearchNetwork.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 120)
+            .help("Kad searches the serverless network and works behind VPNs. Server asks the connected ed2k server.")
             Picker("Type", selection: $type) {
                 ForEach(FileType.allCases) { Text($0.rawValue).tag($0) }
             }
@@ -52,7 +59,7 @@ struct SearchView: View {
             .help("Size, extension and availability filters")
             Button("Search", action: runSearch)
                 .keyboardShortcut(.defaultAction)
-                .disabled(!engine.isConnected || engine.searchText.trimmingCharacters(in: .whitespaces).isEmpty)
+                .disabled(!engine.canSearch || engine.searchText.trimmingCharacters(in: .whitespaces).isEmpty)
         }
         .padding(10)
     }
@@ -142,7 +149,13 @@ struct SearchView: View {
     @ViewBuilder private var emptyState: some View {
         if engine.searching {
             ProgressView(engine.searchStatus)
-        } else if !engine.isConnected {
+        } else if engine.searchNetwork == .kad && !engine.canSearch {
+            ContentUnavailableView {
+                Label("Kad has no contacts", systemImage: "point.3.connected.trianglepath.dotted")
+            } description: {
+                Text("Open the Kad pane and import a nodes.dat file to join the Kad network.")
+            }
+        } else if engine.searchNetwork == .server && !engine.isConnected {
             ContentUnavailableView {
                 Label("Not connected", systemImage: "bolt.horizontal")
             } description: {
@@ -153,7 +166,12 @@ struct SearchView: View {
                 }
             }
         } else if !engine.searchStatus.isEmpty {
-            ContentUnavailableView.search
+            if engine.searchStatus.hasPrefix("The server didn't answer") {
+                ContentUnavailableView("No answer from the server", systemImage: "exclamationmark.bubble",
+                                       description: Text(engine.searchStatus))
+            } else {
+                ContentUnavailableView.search
+            }
         } else {
             ContentUnavailableView("Search for files", systemImage: "magnifyingglass",
                                    description: Text("Type a few words and press Return. Double-click a result to download it."))
