@@ -1,0 +1,58 @@
+# PanMule
+
+A small native macOS client for the **eDonkey2000 (ed2k) network**, in the spirit of eMule. It does two things: **search** and **download**. There's no Kad, no uploading or sharing, and no chat.
+
+Built with Swift + SwiftUI, with no third-party dependencies. Requires macOS 14+.
+
+## Build & run
+
+```bash
+./build.sh
+```
+
+```bash
+open build/PanMule.app
+```
+
+`build.sh` calls the Xcode toolchain's `swiftc` directly and produces a universal (arm64 + x86_64), ad-hoc-signed `build/PanMule.app`. Drag it to `/Applications` if you like. It also registers as the handler for `ed2k://` links.
+
+## Using it
+
+- **Connecting.** At launch PanMule connects to the best known server and tries the next one if a server refuses. The status bar shows the server, user/file counts and whether you have a **High ID** or a **Low ID**.
+- **Search.** Type words and press Return. Optionally pick a type (Audio, Video, Document…) and open the filter button for min/max size, extension and minimum sources. Double-click a result (or select and press **Download**) to start downloading. **More Results** asks the server for the next page.
+- **Transfers.** Shows progress with an eMule-style part map (green = verified part, blue = partly downloaded), speed, sources as *downloading/queued/known*, and a per-source table below. You can paste `ed2k://|file|…|/` links at the top. Right-click a transfer to pause, resume, copy its link or remove it.
+- **Servers.** Connect to a specific server (double-click), add one by IP and port, or import an eMule `server.met` from a URL or a file.
+- **Settings (⌘,).** Nickname, TCP port, download folder.
+
+Finished files are moved to `~/Downloads/PanMule`. Partial files (`<hash>.part` + `.part.json`) live in `~/Library/Application Support/PanMule/Temp`, so downloads resume after a restart.
+
+### High ID vs Low ID
+
+If peers can't open a TCP connection to you (the default behind a home router), the server gives you a **Low ID**. Two Low-ID clients can't talk to each other, so the server won't even tell you about Low-ID sources. Many files then show sources in search results but none you can reach. **Forward TCP port 4662** (or whatever port you set) on your router to the Mac to get a High ID. PanMule then accepts incoming connections and can ask the server to have Low-ID sources call back.
+
+## How it works
+
+| File | What it does |
+| --- | --- |
+| `Sources/Core/Protocol.swift` | Packet framing (`0xE3`/`0xC5`/zlib-packed `0xD4`), tags, opcodes, MD4/ed2k hashing |
+| `Sources/Core/Server.swift` | Server login, search-expression encoding, result parsing, `GETSOURCES`, callbacks, `server.met` import |
+| `Sources/Core/Peer.swift` | Client-to-client session: Hello handshake, file request, queue, `REQUESTPARTS` / `SENDINGPART` (32- and 64-bit) |
+| `Sources/Core/Download.swift` | Part file: 9.28 MB parts split into 180 KB blocks, rarest-first block picking with end-game, hashset fetch, per-part MD4 verification, resume metadata |
+| `Sources/Core/Engine.swift` | Coordinator: server failover, source scheduling, re-asks for queued sources, incoming listener |
+| `Sources/App/*` | SwiftUI interface |
+
+The downloader follows the classic eDonkey flow that eMule-compatible clients still serve: `HELLO` → `REQUESTFILENAME` + `SETREQFILEID` → `FILESTATUS` (+ `HASHSETREQUEST`) → `STARTUPLOADREQ` → wait in queue → `ACCEPTUPLOADREQ` → `REQUESTPARTS` (3 blocks at a time). Every part is verified against its MD4 hash before it counts. A corrupted part is downloaded again.
+
+## Limitations
+
+- **Protocol obfuscation isn't implemented.** Servers or clients that *require* encrypted connections refuse PanMule. In testing (Nov 2026), *eMule Sunrise* accepted the login and the other default servers closed the connection.
+- No UDP: no global search across servers and no UDP re-asks. Queued sources are re-asked over TCP about every 20 minutes.
+- No uploading or sharing, so you get no eMule upload credits and queue waits can be long.
+- Servers rate-limit searches and source requests per IP. Hammering them gets you ignored for a while.
+
+## Dev tools
+
+`./build.sh tool <name>` builds a headless test binary from `Tools/<name>.swift` plus the core sources:
+
+- `servertest <host> <port> <words>`: log in, search, and request sources for the top results.
+- `enginetest search <words>` / `enginetest get '<ed2k link>' [seconds]`: drive the full engine. Set `PANMULE_HOME=<dir>` to keep its files out of your real folders.
