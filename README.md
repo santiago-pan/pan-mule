@@ -1,8 +1,12 @@
+<img src="Resources/AppIcon-1024.png" alt="PanMule icon" width="128" align="right">
+
 # PanMule
 
 A small native macOS client for the **eDonkey2000 (ed2k) network** and **Kad**, in the spirit of eMule. It does two things: **search** and **download**. There's no uploading or sharing and no chat.
 
 Built with Swift + SwiftUI, with no third-party dependencies. Requires macOS 14+.
+
+![PanMule search window, with the Kad/Server switch and the connection status bar](docs/screenshot.png)
 
 ## Build & run
 
