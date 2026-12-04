@@ -58,6 +58,14 @@ The downloader follows the classic eDonkey flow that eMule-compatible clients st
 - No uploading or sharing, so you get no eMule upload credits and queue waits can be long.
 - Servers rate-limit searches and source requests per IP. Hammering them gets you ignored for a while.
 
+## Privacy
+
+Like any ed2k or Kad client, PanMule shows your IP address to the servers, Kad nodes and peers it talks to. That includes everyone you download from. Copyright holders monitor these networks, so keep that in mind, VPN or not.
+
+## Disclaimer
+
+PanMule is a general-purpose client for the ed2k and Kad file-sharing networks. It doesn't host, index or provide any content, and it isn't affiliated with the eMule project. You're responsible for what you search for and download: only download files you have the right to, and follow the copyright laws of your country.
+
 ## Dev tools
 
 `./build.sh tool <name>` builds a headless test binary from `Tools/<name>.swift` plus the core sources:
@@ -65,3 +73,15 @@ The downloader follows the classic eDonkey flow that eMule-compatible clients st
 - `servertest <host> <port> <words>`: log in, search, and request sources for the top results.
 - `NODES=<nodes.dat> enginetest kad <words>`: join Kad and run a keyword search.
 - `enginetest search <words>` / `enginetest get '<ed2k link>' [seconds]`: drive the full engine. Set `PANMULE_HOME=<dir>` to keep its files out of your real folders.
+
+### App icon
+
+The icon (a slice of *pan*, or bread, with mule ears and a download arrow) is drawn in code by `Tools/icon/make_icon.swift`. `Resources/AppIcon.icns` and `Resources/AppIcon-1024.png` are generated from it. After changing the drawing, regenerate them:
+
+```bash
+swiftc Tools/icon/make_icon.swift -o build/make_icon && rm -rf build/AppIcon.iconset && mkdir build/AppIcon.iconset && for s in 16 32 128 256 512; do build/make_icon build/AppIcon.iconset/icon_${s}x${s}.png $s; build/make_icon build/AppIcon.iconset/icon_${s}x${s}@2x.png $((s*2)); done && iconutil -c icns build/AppIcon.iconset -o Resources/AppIcon.icns && build/make_icon Resources/AppIcon-1024.png 1024
+```
+
+## License
+
+[MIT](LICENSE). PanMule is an independent implementation of the ed2k and Kad protocols and contains no code from eMule or other clients.
